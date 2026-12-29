@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- Silo (MinIO fork): a storage bucket. Self-drawn, no trademark. -->
+  <ellipse cx="32" cy="14" rx="20" ry="7" fill="#cfe8f5" stroke="#16324f" stroke-width="2"/>
+  <path d="M12 14 L12 46 Q12 53 32 53 Q52 53 52 46 L52 14" fill="#2f6fb2" stroke="#16324f" stroke-width="2"/>
+  <path d="M12 14 Q12 21 32 21 Q52 21 52 14" fill="none" stroke="#16324f" stroke-width="2"/>
+  <path d="M12 28 Q12 35 32 35 Q52 35 52 28" fill="none" stroke="#ffffff" stroke-width="2"/>
+  <path d="M12 40 Q12 47 32 47 Q52 47 52 40" fill="none" stroke="#ffffff" stroke-width="2"/>
+  <rect x="26" y="24" width="12" height="12" rx="2" fill="#ff7a1a" stroke="#16324f" stroke-width="2"/>
+</svg>
