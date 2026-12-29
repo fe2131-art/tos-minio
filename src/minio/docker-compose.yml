@@ -1,0 +1,271 @@
+# ============================================================
+# minio (PGSTY SILO) RELEASE.2026-12-26T00-00-00Z for TOS 7 (#1131)
+# - Upstream: https://github.com/pgsty/silo
+#   (AGPL-3.0; LICENSE at the release tag commit a5b4d63c:
+#   34,523 B, sha256
+#   0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0,
+#   the canonical AGPLv3 text. No carve-out, no commercial
+#   licence. Image label says AGPL-3.0-or-later; see
+#   research/terramaster-apps-1131.md section 2.)
+#   Silo is an independent, community-maintained fork of the
+#   open-source MinIO server (parent minio/minio). This is
+#   NOT minio/minio's Hub image: the old "MinIO official Hub
+#   image 404" rejection in pools 20261209/20261210f is about
+#   a different image and does not apply here.
+# - Image: pgsty/silo:RELEASE.2026-12-26T00-00-00Z on Docker
+#   Hub. Measured via the Hub + registry APIs on 2026-12-29:
+#   amd64 63,523,670 B
+#   sha256:bd57c9c1a852d6216bf83937139a4fa70f8997d0c8e9aea2f72e8e6994704b91,
+#   arm64 58,316,345 B
+#   sha256:f14911ef3e621ab43c96bdae1e9eef1540a73558d44d3694698acd1e7882c8a4;
+#   manifest index sha256:4689ceceda2aa0fd266c3c25036442a5c3af47abff78598a29c6df567c0942b8.
+#   The version tag RELEASE.2026-12-26T00-00-00Z is pinned;
+#   latest is the same 2026-12-26 build. The image config
+#   (both arches) says User null (root default), WorkingDir
+#   "/", Entrypoint ["/usr/bin/docker-entrypoint.sh"], Cmd
+#   ["silo"], ExposedPorts 9000/tcp only, Volumes /data,
+#   HEALTHCHECK none, Env MINIO_*_FILE=access_key /
+#   secret_key / access_key / secret_key / kms_master_key,
+#   MINIO_CONFIG_ENV_FILE=config.env, HOME=/tmp,
+#   MC_CONFIG_DIR=/tmp/.mc, Labels
+#   org.opencontainers.image.revision=a5b4d63c...,
+#   source=https://github.com/pgsty/silo,
+#   version=RELEASE.2026-12-26T00-00-00Z,
+#   licenses=AGPL-3.0-or-later. Base is ubi9/ubi-micro.
+# - License: AGPL-3.0 (AppSpec license_name; the image label
+#   says AGPL-3.0-or-later, disclosed in .lang and Remarks).
+# - Single container, TWO published ports: S3 API on 9000
+#   inside, 19746 on the NAS; web console on 9001 inside,
+#   19748 on the NAS (PROPOSED -- not yet allocated by the
+#   coordinator; see the ports note below). The x-app-meta
+#   web port is the console (19748), the review entry.
+#   Two ports are required, not optional: the API alone
+#   shows only an XML error to a browser, and the console
+#   alone leaves S3 clients with nothing to talk to. This
+#   is the documented standard shape (runtipi compose and
+#   the Silo container docs both publish 9000 + 9001).
+# - Non-root: the image runs as root by default (no USER).
+#   This package makes it explicit with user "1000:1000"
+#   (the TOS uid-1000 convention). No root_exemption is
+#   needed: root is avoided, so V1 does not apply.
+#   cap_add is not needed (no privileged ports, no
+#   capabilities). The stock entrypoint only touches
+#   /etc/passwd and /etc/group when MINIO_USERNAME and
+#   MINIO_GROUPNAME are both set; this package never sets
+#   them, so the stock entrypoint just execs (see the
+#   wrapper note). The wrapper below reuses the stock
+#   entrypoint instead of reimplementing it.
+# - Bare `silo` does NOT start the server (cmd/main.go at
+#   the tag commit registers server/fmt-gen/healthcheck and
+#   sets no app.Action, so urfave/cli prints help and exits).
+#   The wrapper therefore passes the server subcommand
+#   explicitly: `server --address :9000 --console-address
+#   :9001 /data`. --console-address must be explicit: with
+#   no default, the console gets a random port.
+# - Credentials (S4): the image's *_FILE vars point at
+#   relative names (access_key / secret_key) that resolve
+#   against CWD=/ and are silently ignored when missing
+#   (cmd/common-main.go readFromSecret: a missing file
+#   returns ""), after which the server falls back to the
+#   upstream default minioadmin/minioadmin with only a
+#   warning. The wrapper therefore generates random root
+#   credentials on first boot into
+#   /data/.silo-credentials/ (access_key: 20 hex chars,
+#   secret_key: 40 hex chars, both mode 600, dir 700) and
+#   exports the *_FILE vars as absolute paths to them.
+#   If generation fails (wrong length), the wrapper dies
+#   with FATAL instead of starting on the default
+#   credentials (fail-closed). No literal secret is in
+#   this file (F10). The credential files' location is
+#   disclosed in .lang and Remarks; the server never logs
+#   credentials. Deleting the files regenerates new random
+#   ones, which may no longer match the stored IAM root
+#   user -- see research/terramaster-apps-1131.md section 5.
+# - D18 fallback (live dir): if the TOS review lab creates
+#   appdata root-owned, uid 1000 cannot write /data and the
+#   server dies at format.json creation. The wrapper
+#   therefore probes writability of /data with a touch
+#   probe and, when it fails, redirects ONLY via the drive
+#   path to /tmp/minio-live/data. Only the small credential
+#   files are imported file-by-file with chmod 600 right
+#   after the copy (no `cp -a` of a directory, so the
+#   2026-12-20 mode trap cannot fire); objects are NOT
+#   imported (a fallback start is an empty store -- the
+#   WARNING says so). On a normal install the mount is
+#   writable and the fallback never fires. This design
+#   differs from the Tile38 -2 / Pluton -2 / GOFF -3
+#   live-dir fallbacks (datadir switch + credential files
+#   only), but it is still Phase C's decision point in the
+#   boot check: if the fallback itself breaks startup,
+#   redesign before submitting -- the same implementation
+#   is NOT reused unverified (Tile38/Pluton/GOFF lesson).
+# - Console LAN-IP access: MINIO_BROWSER_REDIRECT_URL,
+#   MINIO_SERVER_URL and MINIO_DOMAIN are NOT set. With
+#   them unset, the console listens and responds on all
+#   host IPs including the NAS LAN IP (cmd/net.go
+#   getConsoleEndpoints + the Silo docs), so
+#   http://<NAS-IP>:19748/ shows the login screen.
+#   MINIO_BROWSER_REDIRECT defaults to true: a browser
+#   opening the API port is redirected to the console.
+# - Telemetry (C8): none. Silo permanently disables
+#   in-place updates, update polling, callhome, SUBNET
+#   registration and diagnostic uploads
+#   (cmd/globals.go globalInplaceUpdateDisabled=true; the
+#   Silo compatibility docs say the same). The server
+#   contacts no external service.
+# - Healthcheck: the image ships none. The compose adds
+#   the upstream-endorsed native probe `silo healthcheck
+#   ready` (the distroless image's built-in HEALTHCHECK;
+#   it probes /minio/health/ready and exits 0/1).
+#   /ready returns 503 until object storage, bucket
+#   metadata and IAM finish loading (SILO 20261216 waits),
+#   then 200. Not a --version probe. curl (static, in the
+#   image at /usr/bin/curl) probing
+#   http://127.0.0.1:9000/minio/health/ready is the
+#   fallback if verify objects to the native probe.
+#   start_period 120s covers first-start format.json
+#   creation; the boot check measures the real time to
+#   ready and the start_period is adjusted here if 120s
+#   proves wrong.
+# - Config dir: the server's config dir defaults to
+#   $HOME/.silo (HOME=/tmp in the image, so /tmp/.silo);
+#   the wrapper passes --config-dir /tmp/.silo explicitly
+#   so startup does not depend on HOME. Objects and
+#   .minio.sys live under /data. /tmp is NOT bind-mounted.
+# - read_only is NOT set (not a TOS package requirement;
+#   the app writes its state to /data by design).
+# - Volumes: one mount, under the TOS appdata tree.
+#   /data holds format.json, .minio.sys/ and objects, plus
+#   .silo-credentials/ (access_key, secret_key).
+# - stop_grace_period 60s (MinIO shutdown is normally a
+#   few seconds. The boot check measures the real shutdown
+#   time and 60s is raised here if it proves too short).
+# - Test-port override (harness only): SILO_API_PORT /
+#   SILO_CONSOLE_PORT default to 9000 / 9001. The boot
+#   check sets them to test ports (19090 / 19091). The
+#   package itself never sets them.
+# - Ports note (allocation): host 19746 (S3 API) is the
+#   coordinator's allocation for #1131. Host 19748
+#   (console) is allocated by the coordinator 2026-12-29
+#   (first free port per the inventory file, "next
+#   allocation #1133+, port 19748+"). The 3-point port
+#   match (compose / .lang / research) is a verify gate.
+# ============================================================
+version: "3.8"
+
+services:
+  __APP_ID__:
+    image: pgsty/silo:RELEASE.2026-12-26T00-00-00Z
+    container_name: __APP_ID__
+    restart: unless-stopped
+    stop_grace_period: 60s
+    user: "1000:1000"
+    environment:
+      - TZ=UTC
+      - HOME=/tmp
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/data:/data
+    # The web entry (console 19748) is listed first: the verify
+    # gate requires config == compose first port == x-app-meta,
+    # and every two-port precedent lists the web port first.
+    # The S3 API (19746) is second.
+    ports:
+      - "19748:9001"
+      - "19746:9000"
+    # Wrapper entrypoint (sh -c: the image is ubi-micro, so
+    # /bin/sh exists; there is no tini in the image).
+    # It (1) touch-probes writability of /data, (2) when
+    # not writable, redirects via the drive path to a live
+    # dir under /tmp (D18; objects in the live dir do not
+    # survive a container recreation and a fallback start
+    # is an empty store -- only the credential files are
+    # imported), importing readable existing credential
+    # files file-by-file with chmod 600 right after the
+    # copy, (3) records the effective datadir in
+    # /tmp/minio-datadir for diagnostics, (4) generates
+    # random root credentials on first boot into
+    # .silo-credentials/ (mode 600) and fails closed if
+    # generation produces the wrong length (never start on
+    # the upstream minioadmin default), (5) points the
+    # image's *_FILE vars at the generated files by
+    # absolute path and points MINIO_CONFIG_ENV_FILE at a
+    # nonexistent absolute path so no stray config.env is
+    # read, (6) then execs the stock entrypoint
+    # (/usr/bin/docker-entrypoint.sh) with the explicit
+    # server subcommand (bare `silo` only prints help).
+    # The stock CMD is replaced by the wrapper's explicit
+    # argument list. No sed is used in the wrapper (the
+    # YAML double-quoted-scalar sed `a\\` trap of 2026-12-27
+    # cannot fire).
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        # WRAPPER-BEGIN
+        DATADIR="/data"
+        LIVE="/tmp/minio-live/data"
+        CRED_DIR="$DATADIR/.silo-credentials"
+        API_PORT="${SILO_API_PORT:-9000}"
+        CONSOLE_PORT="${SILO_CONSOLE_PORT:-9001}"
+        if touch "$DATADIR/.minio-write-probe" 2>/dev/null; then
+          rm -f "$DATADIR/.minio-write-probe"
+        else
+          echo "[minio-wrapper] WARNING: /data is not writable (TOS appdata root-owned?); using live dir /tmp/minio-live/data -- objects stored there will NOT survive a container recreation and this start is an empty store" >&2
+          mkdir -p "$LIVE"
+          if [ -d "$DATADIR/.silo-credentials" ]; then
+            mkdir -p "$LIVE/.silo-credentials"
+            for f in access_key secret_key; do
+              if [ -f "$DATADIR/.silo-credentials/$f" ] && [ -r "$DATADIR/.silo-credentials/$f" ]; then
+                cp "$DATADIR/.silo-credentials/$f" "$LIVE/.silo-credentials/$f" 2>/dev/null && chmod 600 "$LIVE/.silo-credentials/$f" 2>/dev/null || echo "[minio-wrapper] WARNING: could not import $DATADIR/.silo-credentials/$f" >&2
+              elif [ -f "$DATADIR/.silo-credentials/$f" ]; then
+                echo "[minio-wrapper] WARNING: $DATADIR/.silo-credentials/$f exists but is not readable -- new random credentials will be generated for this start" >&2
+              fi
+            done
+            chmod -R u+w "$LIVE/.silo-credentials" 2>/dev/null
+          fi
+          chmod -R u+w "$LIVE" 2>/dev/null
+          DATADIR="$LIVE"
+          CRED_DIR="$DATADIR/.silo-credentials"
+        fi
+        echo "$DATADIR" > /tmp/minio-datadir
+        mkdir -p "$CRED_DIR"
+        chmod 700 "$CRED_DIR" 2>/dev/null
+        if [ ! -s "$CRED_DIR/access_key" ]; then
+          head -c 10 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$CRED_DIR/access_key"
+          chmod 600 "$CRED_DIR/access_key"
+        fi
+        if [ ! -s "$CRED_DIR/secret_key" ]; then
+          head -c 20 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$CRED_DIR/secret_key"
+          chmod 600 "$CRED_DIR/secret_key"
+        fi
+        AK_LEN="$(wc -c < "$CRED_DIR/access_key" | tr -d ' ')"
+        SK_LEN="$(wc -c < "$CRED_DIR/secret_key" | tr -d ' ')"
+        if [ "$AK_LEN" != "20" ] || [ "$SK_LEN" != "40" ]; then
+          echo "[minio-wrapper] FATAL: credential files have wrong lengths (access_key $AK_LEN, want 20; secret_key $SK_LEN, want 40); refusing to start on the upstream default credentials" >&2
+          exit 1
+        fi
+        export MINIO_ROOT_USER_FILE="$CRED_DIR/access_key"
+        export MINIO_SECRET_KEY_FILE="$CRED_DIR/secret_key"
+        export MINIO_ACCESS_KEY_FILE="$CRED_DIR/access_key"
+        export MINIO_ROOT_PASSWORD_FILE="$CRED_DIR/secret_key"
+        export MINIO_CONFIG_ENV_FILE="$CRED_DIR/config.env"
+        exec /usr/bin/docker-entrypoint.sh server --address ":$API_PORT" --console-address ":$CONSOLE_PORT" --config-dir /tmp/.silo "$DATADIR"
+        # WRAPPER-END
+    # Healthcheck: the upstream-endorsed native probe
+    # (`silo healthcheck ready` is the distroless image's
+    # built-in HEALTHCHECK). It probes /minio/health/ready
+    # on the API port and exits 0 when ready, 1 otherwise.
+    # Not a --version probe. Fallback (if verify objects):
+    # curl -fsS http://127.0.0.1:9000/minio/health/ready
+    # (curl is in the image at /usr/bin/curl).
+    healthcheck:
+      test: ["CMD", "/usr/bin/silo", "healthcheck", "ready"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 120s
+
+x-app-meta:
+  web:
+    port: 19748
+    protocol: http
